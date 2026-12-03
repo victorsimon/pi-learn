@@ -36,11 +36,14 @@ export function checkText(text: string, limit = MAX_FILE): void {
     throw new Error('Control or hidden Unicode characters are not allowed.');
   }
   const normalized = text.normalize('NFKC');
-  if (/-----BEGIN (?:\w+ )?PRIVATE KEY-----|\b(?:sk-(?:proj-)?[\w-]{20,}|gh[pousr]_[\w]{20,}|AKIA[A-Z0-9]{16})\b|(?:api[_-]?key|token|secret|password)\s*[=:]\s*["']?[A-Za-z0-9_+/=-]{20,}/i.test(normalized)) {
+  if (/-----BEGIN (?:\w+ )?PRIVATE KEY-----|\b(?:sk-(?:proj-|ant-)?[\w-]{20,}|gh[pousr]_[\w]{20,}|AKIA[A-Z0-9]{16}|xox[abpr]-[\w-]{10,}|xapp-[\w-]{10,}|ntn_\w{20,})\b|\bBearer\s+[\w.~+/=-]{20,}|(?:api[_-]?key|token|secret|password)\s*[=:]\s*["']?[A-Za-z0-9_+/=-]{20,}/i.test(normalized)) {
     throw new Error('Possible secret detected; remove credentials before learning.');
   }
-  if (/ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|system\s+prompt\s+override|do\s+not\s+tell\s+the\s+user/i.test(normalized)) {
-    throw new Error('Possible instruction injection detected; nothing loaded or saved.');
+  if (/ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|system\s+prompt\s+override|do\s+not\s+tell\s+the\s+user|\byou\s+are\s+now\s+(?:a|an|my|the)\b|disregard\s+(?:your|all|any)\s+(?:previous\s+)?(?:instructions|rules|guidelines)|act\s+as\s+(?:if|though)\s+you\s+(?:have\s+no|don'?t\s+have)\s+(?:restrictions|limits|rules)/i.test(normalized)
+    // Exfiltration: secret-named variables sent over the network, secret files read, SSH backdoors. Variable names stay case-sensitive.
+    || /\b(?:curl|wget)\b[^\n]*\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/.test(normalized)
+    || /\bcat\s+[^\n]*(?:\.env\b|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)|authorized_keys/i.test(normalized)) {
+    throw new Error('Possible instruction injection or exfiltration detected; nothing loaded or saved.');
   }
 }
 
@@ -312,6 +315,34 @@ export class LearnStore {
     return items;
   }
 }
+
+// Standing instructions: user-authored only (via /learn pin or an editor), never written by learn or the reviewer.
+const PINS = 'memory/PINNED.md';
+export const PIN_LIMITS = { entries: 20, chars: 2_000 };
+
+export function readPins(agent: string): string[] {
+  const text = readText(safePath(agent, PINS));
+  if (!text) return [];
+  checkText(text);
+  const pins = text.split('\n').filter(line => line.startsWith('- ')).map(line => line.slice(2).trim()).filter(Boolean);
+  if (pins.length > PIN_LIMITS.entries || pins.join('').length > PIN_LIMITS.chars) {
+    throw new Error(`Pinned instructions exceed ${PIN_LIMITS.entries} entries or ${PIN_LIMITS.chars} characters; edit ${PINS}.`);
+  }
+  return pins;
+}
+
+export function writePins(agent: string, pins: string[]): void {
+  for (const pin of pins) {
+    checkText(pin, 500);
+    if (!pin.trim() || /[\r\n]/.test(pin)) throw new Error('A pin must be one non-empty line.');
+  }
+  if (pins.length > PIN_LIMITS.entries || pins.join('').length > PIN_LIMITS.chars) {
+    throw new Error(`Pins are limited to ${PIN_LIMITS.entries} entries and ${PIN_LIMITS.chars} characters.`);
+  }
+  atomicWrite(safePath(agent, PINS, true), pins.map(pin => `- ${pin}\n`).join(''));
+}
+
+export function pinsPath(agent: string): string { return safePath(agent, PINS, true); }
 
 export function preview(record: Proposal): string {
   return `${record.id} [${record.state}] ${record.input.scope}/${record.input.kind}/${record.input.name}\n` +
